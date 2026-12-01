@@ -1,0 +1,14 @@
+[user]
+	name = shencan03
+	email = shencan03@gmail.com
+	signingkey = ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIN/WosL1LqQAG1axr8/kGrWfYIHKd+NlyjYglGby4J+M
+[gpg]
+	format = ssh
+[commit]
+	gpgsign = true
+[init]
+	defaultBranch = main
+# gpg.ssh.program (the 1Password signer path) is OS-specific and is set by
+# install.sh in ~/.gitconfig.local
+[include]
+	path = ~/.gitconfig.local

@@ -1,0 +1,12 @@
+# Copy to ~/.zshrc.local on machines that need these. Not tracked/linked.
+
+# Aseprite (built from source)
+alias aseprite="$HOME/aseprite/build/bin/aseprite &"
+
+# Docker Desktop CLI completions + PATH
+export PATH="$PATH:$HOME/.docker/bin"
+fpath=($HOME/.docker/completions $fpath)
+autoload -Uz compinit && compinit
+
+# Unity CLI
+[[ -f "$HOME/.unity/env" ]] && . "$HOME/.unity/env"
