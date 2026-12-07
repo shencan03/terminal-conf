@@ -163,11 +163,13 @@ set_default_shell() {
 }
 
 bootstrap_nvim() {
-  say "Installing neovim plugins (pinned by lazy-lock.json)"
+  say "Installing neovim plugins (pinned by lazy-lock.json), parsers and LSP tools"
   local log="$HOME/.cache/terminal-conf-nvim-bootstrap.log"
   mkdir -p "$(dirname "$log")"
-  if nvim --headless "+Lazy! restore" +qa >"$log" 2>&1; then
-    say "nvim plugins installed (LSP tools/parsers finish on first launch)"
+  # nvim-bootstrap.lua waits for the background treesitter/Mason installs;
+  # quitting straight after the restore would abort them.
+  if nvim --headless "+Lazy! restore" "+luafile $REPO/nvim-bootstrap.lua" >"$log" 2>&1; then
+    say "nvim plugins, parsers and LSP tools installed"
   else
     warn "plugin install had errors (see $log); open nvim and run :Lazy"
   fi
