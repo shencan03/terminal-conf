@@ -9,6 +9,13 @@ unset _brew
 export PATH="$HOME/.local/bin:$HOME/.local/kitty.app/bin:$PATH"
 export EDITOR=nvim VISUAL=nvim
 
+# --- SSH keys from 1Password's agent (Settings > Developer > Use the SSH agent) ---
+for _sock in "$HOME/.1password/agent.sock" \
+             "$HOME/Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock"; do
+  if [[ -S $_sock ]]; then export SSH_AUTH_SOCK=$_sock; break; fi
+done
+unset _sock
+
 # --- Prompt ---
 export PROMPT='%F{046}%n@%m%f:%F{033}%~%f$ '
 

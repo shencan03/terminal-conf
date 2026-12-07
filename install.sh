@@ -4,6 +4,7 @@
 #
 #   ./install.sh              full install
 #   ./install.sh --no-kitty   skip the kitty terminal (e.g. headless servers)
+#   ./install.sh --no-1password skip the 1Password app (SSH agent + git signing)
 #   ./install.sh --links-only only (re)link the config files
 set -euo pipefail
 
@@ -11,13 +12,15 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BACKUP="$HOME/.terminal-conf-backup/$(date +%Y%m%d-%H%M%S)"
 OS="$(uname -s)"
 WITH_KITTY=1
+WITH_1PASSWORD=1
 LINKS_ONLY=0
 BACKED_UP=0
 for arg in "$@"; do
   case "$arg" in
     --no-kitty) WITH_KITTY=0 ;;
+    --no-1password) WITH_1PASSWORD=0 ;;
     --links-only) LINKS_ONLY=1 ;;
-    -h|--help) sed -n '2,8p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,9p' "$0"; exit 0 ;;
     *) echo "unknown option: $arg" >&2; exit 1 ;;
   esac
 done
@@ -104,6 +107,97 @@ install_kitty() {
   fi
 }
 
+# Official 1Password packages only. The signing key is checked against the
+# fingerprint 1Password publishes before apt/dnf is allowed to trust it.
+OP_KEY_URL="https://downloads.1password.com/linux/keys/1password.asc"
+OP_KEY_FPR="3FEF9748469ADBE15DA7CA80AC2D62742012EA22"
+OP_KEY_ID="AC2D62742012EA22"
+
+op_fetch_key() { # op_fetch_key <file>: download the key, fail on fingerprint mismatch
+  curl -fsSL "$OP_KEY_URL" -o "$1"
+  local fpr
+  fpr="$(gpg --show-keys --with-colons "$1" 2>/dev/null | awk -F: '/^fpr/ {print $10; exit}')"
+  if [ "$fpr" != "$OP_KEY_FPR" ]; then
+    echo "1Password signing key fingerprint mismatch (got '$fpr'); not installing." >&2
+    return 1
+  fi
+}
+
+op_verify_sig() { # op_verify_sig <file> <sig> <key>: check a detached signature against the verified key
+  local home; home="$(mktemp -d)"
+  gpg --homedir "$home" --batch --quiet --import "$3" 2>/dev/null
+  if gpg --homedir "$home" --batch --status-fd 1 --verify "$2" "$1" 2>/dev/null \
+       | grep -q "^\[GNUPG:\] VALIDSIG $OP_KEY_FPR "; then
+    rm -rf "$home"; return 0
+  fi
+  rm -rf "$home"
+  echo "1Password download signature check failed; not installing." >&2
+  return 1
+}
+
+# ARM Linux: 1Password only ships the desktop app as a signed tarball (the
+# arm64 apt repo carries just the CLI). Installed the way their docs describe.
+op_install_tarball() {
+  local tmp="$1" url="https://downloads.1password.com/linux/tar/stable/aarch64/1password-latest.tar.gz"
+  say "Installing 1Password (official signed tarball, aarch64)"
+  curl -fsSL "$url" -o "$tmp/1password.tar.gz"
+  curl -fsSL "$url.sig" -o "$tmp/1password.tar.gz.sig"
+  op_verify_sig "$tmp/1password.tar.gz" "$tmp/1password.tar.gz.sig" "$tmp/1password.asc" || return 1
+  tar -xzf "$tmp/1password.tar.gz" -C "$tmp"
+  $SUDO mkdir -p /opt/1Password
+  $SUDO cp -R "$tmp"/1password-*/. /opt/1Password/
+  # root-owned so nothing running as the user can swap the binaries
+  # (chrome-sandbox must be a root setuid helper); before after-install.sh, which sets groups
+  $SUDO chown -R root:root /opt/1Password
+  $SUDO /opt/1Password/after-install.sh # polkit policy, sandbox perms, menu entry, /usr/bin/1password
+}
+
+install_1password() {
+  [ "$WITH_1PASSWORD" -eq 1 ] || return 0
+  if [ "$OS" = Darwin ]; then
+    if [ -d /Applications/1Password.app ]; then say "1Password already installed"; return 0; fi
+    say "Installing 1Password"
+    brew install --cask 1password
+    return 0
+  fi
+  if [ -x /opt/1Password/1password ]; then
+    say "1Password already installed"; return 0
+  fi
+  have gpg || { warn "gpg is needed to verify 1Password's download; skipping 1Password"; return 0; }
+  local tmp; tmp="$(mktemp -d)"
+  op_fetch_key "$tmp/1password.asc" || return 1
+  case "$(uname -m)" in
+    aarch64|arm64)
+      op_install_tarball "$tmp" ;;
+    x86_64)
+      if have apt-get; then
+        say "Installing 1Password (official apt repo)"
+        $SUDO gpg --batch --yes --dearmor --output /usr/share/keyrings/1password-archive-keyring.gpg "$tmp/1password.asc"
+        echo "deb [arch=amd64 signed-by=/usr/share/keyrings/1password-archive-keyring.gpg] https://downloads.1password.com/linux/debian/amd64 stable main" \
+          | $SUDO tee /etc/apt/sources.list.d/1password.list >/dev/null
+        # debsig policy: lets debsig-verify check the .deb's own signature too
+        $SUDO mkdir -p "/etc/debsig/policies/$OP_KEY_ID" "/usr/share/debsig/keyrings/$OP_KEY_ID"
+        curl -fsSL https://downloads.1password.com/linux/debian/debsig/1password.pol \
+          | $SUDO tee "/etc/debsig/policies/$OP_KEY_ID/1password.pol" >/dev/null
+        $SUDO gpg --batch --yes --dearmor --output "/usr/share/debsig/keyrings/$OP_KEY_ID/debsig.gpg" "$tmp/1password.asc"
+        $SUDO apt-get update -y
+        $SUDO apt-get install -y 1password
+      elif have dnf; then
+        say "Installing 1Password (official rpm repo)"
+        $SUDO rpm --import "$tmp/1password.asc"
+        # same repo file 1Password's own package writes (packages are still signature-checked)
+        printf '[1password]\nname=1Password Stable Channel\nbaseurl=https://downloads.1password.com/linux/rpm/stable/$basearch\nenabled=1\ngpgcheck=1\ngpgkey=%s\n' "$OP_KEY_URL" \
+          | $SUDO tee /etc/yum.repos.d/1password.repo >/dev/null
+        $SUDO dnf install -y 1password
+      else
+        warn "No official 1Password repo for this distro; install it from https://1password.com/downloads/linux"
+      fi ;;
+    *)
+      warn "1Password has no build for $(uname -m); skipping" ;;
+  esac
+  rm -rf "$tmp"
+}
+
 # ---------------------------------------------------------------- config links
 link() { # link <repo path> <target>
   local src="$REPO/$1" dst="$2"
@@ -132,7 +226,8 @@ link_configs() {
 # Commit signing goes through 1Password's SSH agent; its path differs per OS.
 git_local_config() {
   local f="$HOME/.gitconfig.local"
-  [ -f "$f" ] && return 0
+  # keep a hand-edited file; regenerate the "signing disabled" placeholder
+  [ -f "$f" ] && ! grep -q '^# 1Password not found at install time' "$f" && return 0
   local signer=""
   for p in /Applications/1Password.app/Contents/MacOS/op-ssh-sign /opt/1Password/op-ssh-sign; do
     [ -x "$p" ] && signer="$p" && break
@@ -185,6 +280,7 @@ main() {
     install_brew
     install_packages
     install_kitty
+    install_1password
   fi
   link_configs
   if [ "$LINKS_ONLY" -eq 0 ]; then
